@@ -26,6 +26,7 @@ interface Item {
   date: string;
   pinned: boolean;
   isVertical: boolean;
+  user_id?: string;
 }
 
 export default function Dashboard() {
@@ -83,6 +84,8 @@ export default function Dashboard() {
     return matchesSearch && matchesFilter;
   });
 
+  // --- Handlers ---
+
   const openDetail = (item: Item) => {
     setSelectedItem(item);
     setEditTitle(item.title || '');
@@ -103,38 +106,73 @@ export default function Dashboard() {
     setSelectedItem(null);
   };
 
-  // --- Logic Helpers ---
+  const handleTogglePin = async () => {
+    if (!selectedItem) return;
+    const newPinned = !selectedItem.pinned;
+    const { error } = await supabase
+      .from('items')
+      .update({ pinned: newPinned })
+      .eq('id', selectedItem.id);
 
-  const getYouTubeId = (url: string) => {
-    if (!url || typeof url !== 'string') return null;
-    const m = url.match(/^.*(youtu.be\/|v\/|u\/\w\/|embed\/|shorts\/|watch\?v=|&v=)([^#&?]*).*/);
-    return (m && m[2].length >= 11) ? m[2] : null;
+    if (!error) {
+      setSelectedItem({ ...selectedItem, pinned: newPinned });
+      fetchItems();
+    }
   };
 
-  const getIcon = (type: string) => {
-    switch(type) {
-      case 'movie': return <Film size={14} />;
-      case 'video': return <Play size={14} fill="currentColor" />;
-      case 'book': return <BookOpen size={14} />;
-      case 'article': return <FileText size={14} />;
-      case 'game': return <Gamepad2 size={14} />;
-      case 'app': return <Layout size={14} />;
-      case 'image': return <ImageIcon size={14} />;
-      case 'music': return <Music size={14} />;
-      default: return null;
+  const handleSaveEdit = async () => {
+    if (!selectedItem) return;
+    setIsSaving(true);
+    
+    const updates = {
+      title: editType === 'image' ? '' : editTitle,
+      type: editType,
+      url: editUrl,
+      price: editType === 'product' ? editPrice : '',
+      content: editContent,
+      image: editImage,
+    };
+
+    const { error } = await supabase
+      .from('items')
+      .update(updates)
+      .eq('id', selectedItem.id);
+
+    if (!error) {
+      setSelectedItem({ ...selectedItem, ...updates });
+      fetchItems();
+      setEditMode(false);
+    }
+    setIsSaving(false);
+  };
+
+  const handleDelete = async () => {
+    if (!selectedItem) return;
+    const { error } = await supabase
+      .from('items')
+      .delete()
+      .eq('id', selectedItem.id);
+
+    if (!error) {
+      fetchItems();
+      closeModals();
     }
   };
 
   const toBase64 = (file: File): Promise<string> => new Promise((resolve, reject) => {
-    const reader = new FileReader(); reader.readAsDataURL(file);
+    const reader = new FileReader();
+    reader.readAsDataURL(file);
     reader.onload = () => resolve(reader.result as string);
     reader.onerror = error => reject(error);
   });
 
   const captureVideoMetadata = (file: File): Promise<{ thumbnail: string, isVertical: boolean }> => {
     return new Promise((resolve) => {
-        const video = document.createElement('video'); video.preload = 'metadata'; video.muted = true;
-        const url = URL.createObjectURL(file); video.src = url;
+        const video = document.createElement('video');
+        video.preload = 'metadata';
+        video.muted = true;
+        const url = URL.createObjectURL(file);
+        video.src = url;
         const timeout = setTimeout(() => { URL.revokeObjectURL(url); resolve({ thumbnail: '', isVertical: false }); }, 3000);
         video.onloadedmetadata = () => {
             const isVertical = video.videoHeight > video.videoWidth;
@@ -151,8 +189,6 @@ export default function Dashboard() {
         video.onerror = () => { clearTimeout(timeout); URL.revokeObjectURL(url); resolve({ thumbnail: '', isVertical: false }); };
     });
   };
-
-  // --- Actions ---
 
   const handleAdd = async () => {
     setIsSaving(true);
@@ -200,15 +236,6 @@ export default function Dashboard() {
     setIsSaving(false);
   };
 
-  const handleSaveEdit = async () => {
-    if (!selectedItem) return;
-    setIsSaving(true);
-    const updates = { title: editType === 'image' ? '' : editTitle, type: editType, url: editUrl, price: editType === 'product' ? editPrice : '', content: editContent, image: editImage };
-    const { error } = await supabase.from('items').update(updates).eq('id', selectedItem.id);
-    if (!error) { setSelectedItem({ ...selectedItem, ...updates }); fetchItems(); setEditMode(false); }
-    setIsSaving(false);
-  };
-
   const toggleTodoItem = async (index: number) => {
     if (!selectedItem || selectedItem.type !== 'todo') return;
     const lines = selectedItem.content.split('\n');
@@ -216,9 +243,109 @@ export default function Dashboard() {
     if (line.includes('[x]')) lines[index] = line.replace('[x]', '[ ]');
     else if (line.includes('[ ]')) lines[index] = line.replace('[ ]', '[x]');
     else lines[index] = '[x] ' + line;
+
     const newContent = lines.join('\n');
-    const { error } = await supabase.from('items').update({ content: newContent }).eq('id', selectedItem.id);
-    if (!error) { setSelectedItem({ ...selectedItem, content: newContent }); setItems(items.map(i => i.id === selectedItem.id ? { ...i, content: newContent } : i)); }
+    const { error } = await supabase
+      .from('items')
+      .update({ content: newContent })
+      .eq('id', selectedItem.id);
+
+    if (!error) {
+      setSelectedItem({ ...selectedItem, content: newContent });
+      setItems(items.map(i => i.id === selectedItem.id ? { ...i, content: newContent } : i));
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    const dt = e.dataTransfer;
+    
+    if (dt.files && dt.files.length > 0) {
+      for (let file of Array.from(dt.files)) {
+        const type = file.type.startsWith('video/') ? 'video' : (file.type.startsWith('image/') ? 'image' : null);
+        if (!type) continue;
+        let finalImage = '';
+        let videoData = '';
+        let isVertical = false;
+        
+        if (type === 'video') {
+          const meta = await captureVideoMetadata(file);
+          finalImage = meta.thumbnail;
+          isVertical = meta.isVertical;
+          videoData = await toBase64(file);
+        } else {
+          finalImage = await toBase64(file);
+        }
+
+        const newItem = {
+          title: type === 'image' ? '' : file.name,
+          url: '#',
+          type: type,
+          image: finalImage,
+          videoData: videoData,
+          isVertical: isVertical,
+          content: '',
+          price: '',
+          date: new Date().toISOString(),
+          pinned: false
+        };
+        await supabase.from('items').insert([newItem]);
+      }
+      fetchItems();
+    } else {
+      const url = dt.getData('URL') || dt.getData('text/uri-list');
+      const text = dt.getData('text/plain');
+      if (url) {
+        let type = 'link';
+        if (url.match(/\.(jpeg|jpg|gif|png|webp)$/i)) type = 'image';
+        else if (url.match(/\.(mp4|webm|ogg)$/i)) type = 'video';
+        
+        const newItem = {
+          title: type === 'image' ? '' : 'Shared Link',
+          url: url,
+          type: type,
+          image: type === 'image' ? url : '',
+          content: '',
+          date: new Date().toISOString(),
+          pinned: false
+        };
+        await supabase.from('items').insert([newItem]);
+        fetchItems();
+      } else if (text) {
+        const newItem = {
+          title: 'Shared Note',
+          content: text,
+          type: 'note',
+          date: new Date().toISOString(),
+          pinned: false
+        };
+        await supabase.from('items').insert([newItem]);
+        fetchItems();
+      }
+    }
+  };
+
+  // --- UI Helpers ---
+
+  const getIcon = (type: string) => {
+    switch(type) {
+      case 'movie': return <Film size={14} />;
+      case 'video': return <Play size={14} fill="currentColor" />;
+      case 'book': return <BookOpen size={14} />;
+      case 'article': return <FileText size={14} />;
+      case 'game': return <Gamepad2 size={14} />;
+      case 'app': return <Layout size={14} />;
+      case 'image': return <ImageIcon size={14} />;
+      case 'music': return <Music size={14} />;
+      default: return null;
+    }
+  };
+
+  const getYouTubeId = (url: string) => {
+    if (!url || typeof url !== 'string') return null;
+    const m = url.match(/^.*(youtu.be\/|v\/|u\/\w\/|embed\/|shorts\/|watch\?v=|&v=)([^#&?]*).*/);
+    return (m && m[2].length >= 11) ? m[2] : null;
   };
 
   return (
@@ -280,7 +407,7 @@ export default function Dashboard() {
           className={cn("flex-1 overflow-y-auto px-4 md:px-10 pb-32 md:pb-24 pt-4 transition-colors", isDragOver && "bg-black/5")}
           onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
           onDragLeave={() => setIsDragOver(false)}
-          onDrop={async (e) => { e.preventDefault(); setIsDragOver(false); /* Drop logic handled above */ }}
+          onDrop={handleDrop}
         >
           {loading ? (
             <div className="flex items-center justify-center h-full text-gray-400 font-serif text-2xl animate-pulse">Opening your mind...</div>
@@ -416,7 +543,9 @@ export default function Dashboard() {
                   <div className="detail-actions mt-6 pt-6 border-t border-gray-100 flex flex-col gap-3">
                     <div className="flex gap-3">
                       {selectedItem.url && selectedItem.url !== '#' && ( <a href={selectedItem.url} target="_blank" className="action-btn btn-black flex-1">Open <ExternalLink size={14} className="ml-2" /></a> )}
-                      <button className={cn("action-btn flex-1", selectedItem.pinned && "btn-black")} onClick={handleTogglePin}>{selectedItem.pinned ? 'Unpin' : 'Pin'}</button>
+                      <button className={cn("action-btn flex-1", selectedItem.pinned && "btn-black")} onClick={handleTogglePin}>
+                        {selectedItem.pinned ? 'Unpin' : 'Pin'}
+                      </button>
                       <button className="action-btn flex-1" onClick={() => setEditMode(true)}>Edit</button>
                     </div>
                     <button className="action-btn btn-danger w-full" onClick={() => setDeleteOpen(true)}>Delete</button>
@@ -471,9 +600,4 @@ export default function Dashboard() {
       )}
     </div>
   );
-}
-
-function escapeHtml(text: string) {
-  if (!text) return "";
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
