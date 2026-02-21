@@ -4,6 +4,7 @@
   "description": "Your private collective mindspace.",
   "start_url": "/",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#FAFAFA",
   "theme_color": "#000000",
   "icons": [
